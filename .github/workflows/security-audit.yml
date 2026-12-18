@@ -1,0 +1,84 @@
+name: Daily Package Vulnerability Check
+
+on:
+  schedule:
+    # Run daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      audit_level:
+        description: "Minimum severity level that fails the check (low, moderate, high, critical)"
+        required: false
+        default: "low"
+        type: choice
+        options:
+          - low
+          - moderate
+          - high
+          - critical
+  pull_request:
+    paths:
+      - "package.json"
+      - "package-lock.json"
+      - "yarn.lock"
+      - ".github/workflows/security-audit.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulnerability-audit:
+    name: Audit dependencies
+    runs-on: ubuntu-latest
+    env:
+      AUDIT_LEVEL: ${{ inputs.audit_level || 'low' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run npm security audit
+        id: npm_audit
+        if: hashFiles('package-lock.json') != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          echo "## npm audit (threshold: \`${AUDIT_LEVEL}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          npm audit --audit-level="${AUDIT_LEVEL}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+      - name: Run yarn security audit
+        id: yarn_audit
+        if: hashFiles('yarn.lock') != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          corepack enable
+          echo "## yarn audit (threshold: \`${AUDIT_LEVEL}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          yarn audit --level "${AUDIT_LEVEL}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+      - name: Fail if vulnerabilities were found
+        if: steps.npm_audit.outcome == 'failure' || steps.yarn_audit.outcome == 'failure'
+        run: |
+          echo "::error::Package vulnerabilities found at severity >= ${AUDIT_LEVEL}. Check the job summary for details."
+          exit 1
